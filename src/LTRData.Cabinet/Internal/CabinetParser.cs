@@ -4,13 +4,20 @@ namespace LTRData.Cabinet.Internal;
 
 internal static class CabinetParser
 {
-    private const uint Signature = 0x4643534D; // MSCF
+    internal const uint Signature = 0x4643534D; // MSCF
     private const ushort ReservePresent = 0x0004;
 
     internal static ParsedCabinet Parse(Stream stream)
     {
         var reader = new LittleEndianReader(stream);
-        if (reader.ReadUInt32() != Signature)
+        uint signature = reader.ReadUInt32();
+        if (signature == InstallShieldParser.Signature)
+        {
+            throw new CabinetFormatException(
+                "The stream contains an InstallShield cabinet. Use InstallShieldCabinet to read it.");
+        }
+
+        if (signature != Signature)
         {
             throw new CabinetFormatException("The stream does not contain an MSCF cabinet.");
         }
@@ -100,7 +107,7 @@ internal static class CabinetParser
             previousDisk, nextCabinet, nextDisk, folders, files);
     }
 
-    private static DateTime? DecodeDosDateTime(ushort date, ushort time)
+    internal static DateTime? DecodeDosDateTime(ushort date, ushort time)
     {
         if (date == 0)
         {

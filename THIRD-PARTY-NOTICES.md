@@ -32,3 +32,11 @@ These fixtures are distributed under the following BSD 2-Clause license:
 > WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
 > OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED
 > OF THE POSSIBILITY OF SUCH DAMAGE.
+
+## InstallShield cabinet format
+
+The InstallShield cabinet reader is an independent implementation. Knowledge of
+the undocumented format comes from [unshield](https://github.com/twogood/unshield),
+copyright (c) 2003 David Eriksson, distributed under the MIT license. The expected
+data in the obfuscation test was generated with unshield. No unshield source code
+is included.

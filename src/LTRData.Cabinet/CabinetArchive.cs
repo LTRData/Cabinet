@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using LTRData.Cabinet.Internal;
 
 namespace LTRData.Cabinet;
@@ -59,83 +60,138 @@ public sealed class CabinetArchive : IDisposable
     public IReadOnlyList<CabinetFolder> Folders { get; }
     public IReadOnlyList<CabinetFile> Files { get; }
 
-    public static CabinetArchive Open(Stream stream, CabinetOptions? options = null)
+    /// <summary>Opens a Microsoft Cabinet file.</summary>
+    /// <exception cref="CabinetFormatException">The data is not a supported Microsoft Cabinet file.</exception>
+    public static CabinetArchive Open(Stream stream, CabinetOptions? options = null) =>
+        OpenCore(stream, options, isOptional: false)!;
+
+    /// <summary>Opens a Microsoft Cabinet file.</summary>
+    /// <exception cref="CabinetFormatException">The data is not a supported Microsoft Cabinet file.</exception>
+    public static async Task<CabinetArchive> OpenAsync(Stream stream,
+        CabinetOptions? options = null, CancellationToken cancellationToken = default) =>
+        (await OpenCoreAsync(stream, options, isOptional: false, cancellationToken).ConfigureAwait(false))!;
+
+    /// <summary>Opens a Microsoft Cabinet file if the data is in that format.</summary>
+    /// <param name="stream">
+    /// Cabinet data. If the method returns false, the stream remains open and the position of a
+    /// seekable stream is restored. A stream that is not seekable has then been read to its end. Use
+    /// <see cref="CabinetFormatDetector"/> with the first bytes to avoid that.
+    /// </param>
+    /// <param name="archive">The opened archive, or null if the method returns false.</param>
+    /// <param name="options">Input ownership and buffering options.</param>
+    /// <returns>
+    /// False if the data is in another format, malformed or not supported. Other errors, such as
+    /// failures to read the stream, throw exceptions.
+    /// </returns>
+    public static bool TryOpen(Stream stream, [NotNullWhen(true)] out CabinetArchive? archive,
+        CabinetOptions? options = null)
     {
-#if NET6_0_OR_GREATER
-        ArgumentNullException.ThrowIfNull(stream);
-#else
-        if (stream is null)
-        {
-            throw new ArgumentNullException(nameof(stream));
-        }
-#endif
+        archive = OpenCore(stream, options, isOptional: true);
+        return archive is not null;
+    }
 
-        if (!stream.CanRead)
-        {
-            throw new ArgumentException("The stream must be readable.", nameof(stream));
-        }
+    /// <summary>Opens a Microsoft Cabinet file if the data is in that format.</summary>
+    /// <returns>The opened archive, or null in the cases where <see cref="TryOpen"/> returns false.</returns>
+    public static Task<CabinetArchive?> TryOpenAsync(Stream stream,
+        CabinetOptions? options = null, CancellationToken cancellationToken = default) =>
+        OpenCoreAsync(stream, options, isOptional: true, cancellationToken);
 
+    private static CabinetArchive? OpenCore(Stream stream, CabinetOptions? options, bool isOptional)
+    {
+        ValidateInput(stream);
         options ??= new CabinetOptions();
         ValidateOptions(options);
 
+        long? start = stream.CanSeek ? stream.Position : null;
         Stream? backing = null;
         string? path = null;
         try
         {
             backing = SeekableInput.Create(stream, options, out path);
-            ParsedCabinet parsed = CabinetParser.Parse(backing);
-            return new CabinetArchive(stream, backing, options, path, parsed);
+            if (!isOptional || CabinetFormatDetector.Detect(backing) == CabinetFormat.Microsoft)
+            {
+                return new CabinetArchive(stream, backing, options, path, CabinetParser.Parse(backing));
+            }
+        }
+        catch (CabinetFormatException) when (isOptional)
+        {
         }
         catch
         {
-            if (backing is not null && !ReferenceEquals(backing, stream))
-            {
-                backing.Dispose();
-            }
-
-            DeleteTemporary(path);
+            ReleaseBacking(stream, backing, path);
             throw;
         }
+
+        ReleaseBacking(stream, backing, path);
+        RestorePosition(stream, start);
+        return null;
     }
 
-    public static async Task<CabinetArchive> OpenAsync(Stream stream,
-        CabinetOptions? options = null, CancellationToken cancellationToken = default)
+    private static async Task<CabinetArchive?> OpenCoreAsync(Stream stream, CabinetOptions? options,
+        bool isOptional, CancellationToken cancellationToken)
     {
-#if NET6_0_OR_GREATER
-        ArgumentNullException.ThrowIfNull(stream);
-#else
-        if (stream is null)
-        {
-            throw new ArgumentNullException(nameof(stream));
-        }
-#endif
-
-        if (!stream.CanRead)
-        {
-            throw new ArgumentException("The stream must be readable.", nameof(stream));
-        }
-
+        ValidateInput(stream);
         options ??= new CabinetOptions();
         ValidateOptions(options);
 
+        long? start = stream.CanSeek ? stream.Position : null;
         Stream? backing = null;
         string? path = null;
         try
         {
             (backing, path) = await SeekableInput.CreateAsync(stream, options, cancellationToken)
                 .ConfigureAwait(false);
-            ParsedCabinet parsed = CabinetParser.Parse(backing);
-            return new CabinetArchive(stream, backing, options, path, parsed);
+            if (!isOptional || CabinetFormatDetector.Detect(backing) == CabinetFormat.Microsoft)
+            {
+                return new CabinetArchive(stream, backing, options, path, CabinetParser.Parse(backing));
+            }
+        }
+        catch (CabinetFormatException) when (isOptional)
+        {
         }
         catch
         {
-            if (backing is not null && !ReferenceEquals(backing, stream))
-            {
-                backing.Dispose();
-            }
-
-            DeleteTemporary(path);
+            ReleaseBacking(stream, backing, path);
             throw;
+        }
+
+        ReleaseBacking(stream, backing, path);
+        RestorePosition(stream, start);
+        return null;
+    }
+
+    private static void ValidateInput(Stream stream)
+    {
+#if NET6_0_OR_GREATER
+        ArgumentNullException.ThrowIfNull(stream);
+#else
+        if (stream is null)
+        {
+            throw new ArgumentNullException(nameof(stream));
+        }
+#endif
+
+        if (!stream.CanRead)
+        {
+            throw new ArgumentException("The stream must be readable.", nameof(stream));
+        }
+    }
+
+    private static void ReleaseBacking(Stream stream, Stream? backing, string? path)
+    {
+        if (backing is not null && !ReferenceEquals(backing, stream))
+        {
+            backing.Dispose();
+        }
+
+        DeleteTemporary(path);
+    }
+
+    private static void RestorePosition(Stream stream, long? position)
+    {
+        if (position is { } value)
+        {
+            stream.Position = value;
         }
     }
 
